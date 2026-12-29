@@ -34,6 +34,25 @@ export class TriageQueueComponent implements OnInit, OnDestroy {
   private _filteredCache: ThreatEvent[] = [];
   private _lastFilter = '';
 
+  /** Free-text search (IP, country or attack type). Empty = no search. */
+  searchTerm = '';
+
+  /** When true, new events are held back so the table stays still to read. */
+  paused = false;
+  /** Events that arrived while paused, newest last. */
+  private pausedBuffer: ThreatEvent[] = [];
+
+  /** Live events waiting for the next animation frame (see queueLive). */
+  private pendingLive: ThreatEvent[] = [];
+  private flushHandle: number | null = null;
+
+  /** Ids currently in the table — stops duplicates after a socket reconnect. */
+  private knownIds = new Set<string>();
+
+  /** Formatted time per row id, so the template does not build a Date and
+   *  call toLocaleTimeString for all 200 rows on every refresh. */
+  private timeCache = new Map<string, string>();
+
   @Output() rowClick = new EventEmitter<ThreatEvent>();
 
   readonly severityBadgeClass = severityBadgeClass;
@@ -53,17 +72,17 @@ export class TriageQueueComponent implements OnInit, OnDestroy {
     // Hydrate on connect
     this.sub.add(
       this.socketService.onHistory().subscribe(({ data }) => {
-        data.forEach((e) => this.addRow(e, false));
+        // History arrives newest-first; add oldest-first so the newest ends
+        // up on top. Rows already in the table (reconnect) are skipped.
+        for (let i = data.length - 1; i >= 0; i--) this.addRow(data[i], false, false);
+        this._refreshFilter();
         this.cdr.markForCheck();
       })
     );
 
     // Live stream
     this.sub.add(
-      this.socketService.onLiveThreat().subscribe((e) => {
-        this.addRow(e, true);
-        this.cdr.markForCheck();
-      })
+      this.socketService.onLiveThreat().subscribe((e) => this.queueLive(e))
     );
 
     // Cache OSINT reputation results for badge display
@@ -91,9 +110,16 @@ export class TriageQueueComponent implements OnInit, OnDestroy {
               this.counts.Total--;
             }
             this.rowClassCache.delete(t.id);  // Clear stale cache
+            this.timeCache.delete(t.id);
+            this.knownIds.delete(String(t.id));
           }
           return !isTargeted;
         });
+
+        // Also drop held-back events from the blocked IP.
+        this.pausedBuffer = this.pausedBuffer.filter(
+          (t) => !(t.source_ip === evt.ip || idSet.has(String(t.id)))
+        );
 
         const removed = before - this.threats.length;
         if (removed > 0) {
@@ -110,7 +136,85 @@ export class TriageQueueComponent implements OnInit, OnDestroy {
 
   // ── Row management ─────────────────────────────────────────────────────
 
-  private addRow(evt: ThreatEvent, animate: boolean): void {
+  /**
+   * Live events are collected and added once per animation frame. At the
+   * default rate this is one row per frame at most; if the backend interval is
+   * lowered (or a burst arrives after a reconnect) many rows are added with a
+   * single table refresh instead of one refresh per event.
+   */
+  private queueLive(evt: ThreatEvent): void {
+    if (this.paused) {
+      this.pausedBuffer.push(evt);
+      if (this.pausedBuffer.length > MAX_ROWS) this.pausedBuffer.shift();
+      this.cdr.markForCheck();   // update the "N new" counter on the button
+      return;
+    }
+    this.pendingLive.push(evt);
+    // Animation frames do not run in a background tab, so flush directly
+    // there — otherwise the waiting list would grow until the tab is shown.
+    if (typeof document !== 'undefined' && document.hidden) {
+      if (this.flushHandle !== null) {
+        cancelAnimationFrame(this.flushHandle);
+        this.flushHandle = null;
+      }
+      this.flushLive();
+      return;
+    }
+    if (this.flushHandle === null) {
+      this.flushHandle = requestAnimationFrame(() => this.flushLive());
+    }
+  }
+
+  private flushLive(): void {
+    this.flushHandle = null;
+    const batch = this.pendingLive;
+    this.pendingLive = [];
+    if (batch.length === 0) return;
+    batch.forEach((e) => this.addRow(e, true, false));
+    this._refreshFilter();
+    this.cdr.markForCheck();
+  }
+
+  /** Number of events waiting while the feed is paused. */
+  get pausedCount(): number {
+    return this.pausedBuffer.length;
+  }
+
+  /** Pause / resume the live feed. Resuming adds everything that was held. */
+  togglePause(): void {
+    this.paused = !this.paused;
+    if (!this.paused) {
+      const held = this.pausedBuffer;
+      this.pausedBuffer = [];
+      held.forEach((e) => this.addRow(e, false, false));
+      this._refreshFilter();
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Called by the search box. */
+  setSearch(term: string): void {
+    this.searchTerm = (term || '').trim().toLowerCase();
+    this._refreshFilter();
+    this.cdr.markForCheck();
+  }
+
+  /** Cached "HH:MM:SS" for a row (see timeCache). */
+  timeOf(evt: ThreatEvent): string {
+    let t = this.timeCache.get(evt.id);
+    if (t === undefined) {
+      t = this.formatTime(evt.timestamp);
+      this.timeCache.set(evt.id, t);
+    }
+    return t;
+  }
+
+  private addRow(evt: ThreatEvent, animate: boolean, refresh = true): void {
+    const key = evt.id ? String(evt.id) : '';
+    if (key) {
+      if (this.knownIds.has(key)) return;   // already shown (socket reconnect)
+      this.knownIds.add(key);
+    }
     this.threats.unshift(evt);
     this.counts.Total++;
     if (evt.severity in this.counts) {
@@ -124,6 +228,8 @@ export class TriageQueueComponent implements OnInit, OnDestroy {
           this.counts.Total--;
         }
         this.rowClassCache.delete(r.id);  // Clear stale row class cache
+        this.timeCache.delete(r.id);
+        this.knownIds.delete(String(r.id));
       });
     }
     if (animate && evt.id) {
@@ -133,7 +239,7 @@ export class TriageQueueComponent implements OnInit, OnDestroy {
         this.cdr.markForCheck();
       }, NEW_ROW_CLASS_MS);
     }
-    this._refreshFilter();  // Rebuild filter cache
+    if (refresh) this._refreshFilter();  // Rebuild filter cache
   }
 
   // ── Selection ──────────────────────────────────────────────────────────
@@ -159,9 +265,24 @@ export class TriageQueueComponent implements OnInit, OnDestroy {
 
   /** Rebuild the filtered cache. Call whenever threats[] or activeFilter changes. */
   private _refreshFilter(): void {
-    this._filteredCache = this.activeFilter
-      ? this.threats.filter((t) => t.severity === this.activeFilter)
-      : this.threats;
+    const sev = this.activeFilter;
+    const q   = this.searchTerm;
+    if (!sev && !q) {
+      // slice(): a new array reference so the table always sees the change.
+      this._filteredCache = this.threats.slice();
+      return;
+    }
+    this._filteredCache = this.threats.filter((t) => {
+      if (sev && t.severity !== sev) return false;
+      if (!q) return true;
+      return (
+        t.source_ip.includes(q) ||
+        t.target_ip.includes(q) ||
+        t.source_country.toLowerCase().includes(q) ||
+        t.target_country.toLowerCase().includes(q) ||
+        t.attack_type.toLowerCase().includes(q)
+      );
+    });
   }
 
   rowClass(evt: ThreatEvent): Record<string, boolean> {
@@ -195,5 +316,8 @@ export class TriageQueueComponent implements OnInit, OnDestroy {
     return 'rep-dot rep-unknown';
   }
 
-  ngOnDestroy(): void { this.sub.unsubscribe(); }
+  ngOnDestroy(): void {
+    this.sub.unsubscribe();
+    if (this.flushHandle !== null) cancelAnimationFrame(this.flushHandle);
+  }
 }

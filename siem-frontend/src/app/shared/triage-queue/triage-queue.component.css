@@ -44,8 +44,38 @@
 .chip-low.active,.chip-low:hover        { border-color: #22c55e; color: #22c55e; }
 
 /* ── Table ───────────────────────────────────────────────────────────────── */
-.table-scroll { flex: 1; overflow-y: auto; overflow-x: auto; min-height: 0; }
-.threat-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+/* contain: the browser can lay out and paint the table without re-checking
+   the rest of the page each time a row is added. */
+.table-scroll { flex: 1; overflow-y: auto; overflow-x: auto; min-height: 0; contain: content; }
+
+/* Fixed layout: column widths come from the header, not from the content of
+   all 200 rows. With auto layout every new row made the browser re-measure the
+   whole table, and the columns visibly shifted as values changed. */
+.threat-table {
+  width: 100%; min-width: 1040px; border-collapse: collapse; font-size: 12px;
+  table-layout: fixed;
+}
+.threat-table th:nth-child(1) { width: 34px; }
+.threat-table th:nth-child(2) { width: 92px; }
+.threat-table th:nth-child(3) { width: 104px; }
+.threat-table th:nth-child(5) { width: 158px; }
+.threat-table th:nth-child(6) { width: 132px; }
+.threat-table th:nth-child(7) { width: 138px; }
+.threat-table th:nth-child(8) { width: 132px; }
+.threat-table th:nth-child(9) { width: 104px; }
+.threat-table td { overflow: hidden; text-overflow: ellipsis; }
+
+/* ── Search box and pause button ─────────────────────────────────────────── */
+.queue-search {
+  width: 210px; padding: 3px 10px; font-size: 11px;
+  font-family: var(--font-ui); color: var(--text-primary);
+  background: var(--bg-primary); border: 1px solid var(--border);
+  border-radius: 3px; outline: none;
+  transition: border-color .15s ease;
+}
+.queue-search::placeholder { color: var(--text-muted); }
+.queue-search:focus { border-color: var(--accent-cyan); }
+.chip-pause.active { border-color: #f59e0b; color: #f59e0b; }
 .threat-table thead {
   position: sticky; top: 0; z-index: 2; background: var(--bg-secondary);
 }

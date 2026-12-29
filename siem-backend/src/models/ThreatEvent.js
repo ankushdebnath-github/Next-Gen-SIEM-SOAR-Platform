@@ -155,6 +155,20 @@ ThreatEventSchema.index({ source_ip: 1, status: 1 });
 // Socket history query: find({}).sort({timestamp:-1}).limit(50) — covered by this index
 ThreatEventSchema.index({ timestamp: -1 });
 
+// ── Optional retention ────────────────────────────────────────────────────
+// The worker writes one event roughly every second (about 70,000 a day), and
+// nothing ever removed them, so the collection and its indexes grew without
+// limit and every query slowly got heavier. Set THREAT_RETENTION_DAYS in .env
+// to let MongoDB delete events older than that many days on its own.
+// Not set (or 0) = keep everything, exactly as before.
+const RETENTION_DAYS = parseFloat(process.env.THREAT_RETENTION_DAYS || '0');
+if (Number.isFinite(RETENTION_DAYS) && RETENTION_DAYS > 0) {
+  ThreatEventSchema.index(
+    { created_at: 1 },
+    { expireAfterSeconds: Math.round(RETENTION_DAYS * 86400), name: 'retention_ttl' }
+  );
+}
+
 // ── Instance helpers ──────────────────────────────────────────────────────
 /**
  * Returns a lean, serialisation-friendly object suited for Socket.io payloads.

@@ -316,6 +316,10 @@ app.post('/api/v1/playbooks/block', async (req, res) => {
 
     io.emit('threat-mitigated', socketPayload);
 
+    // Drop the blocked events from the in-memory history, otherwise a client
+    // that connects (or reconnects) afterwards gets them back in its queue.
+    removeFromHistoryCache(ip, socketPayload.mitigated_ids);
+
     console.log(
       `[SOAR] 🔒 Block-IP playbook executed for ${ip} — ` +
       `${updateResult.modifiedCount} event(s) mitigated`
@@ -561,6 +565,43 @@ function pushHistoryCache(payload) {
   if (historyCache.length > HISTORY_CACHE_SIZE) historyCache.length = HISTORY_CACHE_SIZE;
 }
 
+/** Removes mitigated events (by source IP or by id) from the history cache. */
+function removeFromHistoryCache(ip, ids) {
+  const idSet = new Set((ids || []).map(String));
+  for (let i = historyCache.length - 1; i >= 0; i--) {
+    const e  = historyCache[i];
+    const id = String(e.id ?? e._id ?? '');
+    if (e.source_ip === ip || idSet.has(id)) historyCache.splice(i, 1);
+  }
+}
+
+/**
+ * Loads the cache from MongoDB once. Several clients connecting at the same
+ * moment share this one promise — before, each ran its own query and each
+ * pushed its 50 rows into the cache, so the cache held duplicates.
+ * Only Active events are loaded, in the same shape the live feed uses
+ * (the raw documents had `_id` but no `id`, which the dashboard relies on).
+ */
+let historySeedPromise = null;
+function seedHistoryCache() {
+  if (!historySeedPromise) {
+    historySeedPromise = ThreatEvent
+      .find({ status: 'Active' })
+      .sort({ timestamp: -1 })
+      .limit(HISTORY_CACHE_SIZE)
+      .then((docs) => {
+        if (historyCache.length === 0) {
+          docs.forEach((d) => historyCache.push(d.toSocketPayload()));
+        }
+      })
+      .catch((err) => {
+        historySeedPromise = null;   // allow a retry on the next connection
+        throw err;
+      });
+  }
+  return historySeedPromise;
+}
+
 // Expose for threatWorker
 module.exports._pushHistoryCache = pushHistoryCache;
 
@@ -574,14 +615,9 @@ io.on('connection', (socket) => {
   if (historyCache.length > 0) {
     socket.emit('history', { count: historyCache.length, data: [...historyCache] });
   } else {
-    ThreatEvent
-      .find({})
-      .sort({ timestamp: -1 })
-      .limit(HISTORY_CACHE_SIZE)
-      .lean()
-      .then((recentEvents) => {
-        recentEvents.forEach((e) => historyCache.push(e));
-        socket.emit('history', { count: recentEvents.length, data: recentEvents });
+    seedHistoryCache()
+      .then(() => {
+        socket.emit('history', { count: historyCache.length, data: [...historyCache] });
       })
       .catch((err) => console.error('[Socket.io] Failed to send history:', err.message));
   }
@@ -648,7 +684,12 @@ async function bootstrap() {
       console.log('');
     });
 
-    // 3. Start the background threat-generation worker
+    // 3. Fill the history cache with the latest events before the worker
+    //    starts adding to it, so the first client gets a full history.
+    await seedHistoryCache().catch((err) =>
+      console.error('[Bootstrap] Could not preload history:', err.message));
+
+    // 4. Start the background threat-generation worker
     startThreatWorker(io);
 
     // ── Graceful shutdown ─────────────────────────────────────────────
@@ -678,4 +719,8 @@ async function bootstrap() {
 
 bootstrap();
 
-module.exports = { app, httpServer, io }; // exported for testing
+// exported for testing. _pushHistoryCache must be part of this object: the
+// line above that set `module.exports._pushHistoryCache` was overwritten by
+// this assignment, so the worker never found it and the history cache was
+// never updated — every new client got the same stale 50 events.
+module.exports = { app, httpServer, io, _pushHistoryCache: pushHistoryCache };

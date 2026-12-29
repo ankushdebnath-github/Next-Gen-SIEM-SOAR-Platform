@@ -8,6 +8,14 @@
       <span class="click-hint">↖ click row to investigate</span>
     </div>
     <div class="filter-chips">
+      <input class="queue-search" type="search" placeholder="Search IP, country, attack…"
+        aria-label="Search the triage queue"
+        (input)="setSearch($any($event.target).value)" />
+      <button class="chip chip-pause" [class.active]="paused" (click)="togglePause()"
+        [title]="paused ? 'Resume the live feed' : 'Hold new rows so the table stays still'">
+        {{ paused ? '▶ RESUME' : '⏸ PAUSE' }}
+        <span class="chip-count" *ngIf="paused && pausedCount">{{ pausedCount }} new</span>
+      </button>
       <button class="chip chip-all" [class.active]="activeFilter===''" (click)="setFilter('')">ALL</button>
       <button *ngFor="let sev of ['Critical','High','Medium','Low']"
         class="chip" [class]="'chip-'+sev.toLowerCase()" [class.active]="activeFilter===sev"
@@ -34,7 +42,7 @@
           <td class="td-icon">
             <span class="inv-icon" [class.active]="selectedId === evt.id">🔍</span>
           </td>
-          <td class="mono muted">{{ formatTime(evt.timestamp) }}</td>
+          <td class="mono muted">{{ timeOf(evt) }}</td>
           <td><span [class]="severityBadgeClass(evt.severity)">{{ evt.severity }}</span></td>
           <td class="attack-type">{{ evt.attack_type }}</td>
           <td class="mono ip-cell">
@@ -52,7 +60,7 @@
     </table>
     <div *ngIf="filteredThreats.length === 0" class="empty-state">
       <span class="empty-icon">📡</span>
-      <p>Waiting for threat events…</p>
+      <p>{{ (searchTerm || activeFilter) && counts.Total ? 'No events match the current filter.' : 'Waiting for threat events…' }}</p>
     </div>
   </div>
 

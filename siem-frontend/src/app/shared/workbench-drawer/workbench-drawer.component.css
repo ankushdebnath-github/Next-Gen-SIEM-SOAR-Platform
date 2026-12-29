@@ -1,7 +1,18 @@
 .drawer-backdrop {
   position: fixed; inset: 0; z-index: 900;
-  background: rgba(2,8,20,0.75); backdrop-filter: blur(4px);
+  /* No backdrop-filter: blurring the whole screen while the live map keeps
+     animating underneath made the browser re-blur every frame. A slightly
+     darker plain overlay looks almost the same and costs nothing. */
+  background: rgba(2,8,20,0.86);
   animation: fadeIn .2s ease;
+}
+/* Five tabs now: keep them on one line and let the bar scroll sideways on a
+   narrow window instead of squashing the labels. */
+.tab-bar { overflow-x: auto; scrollbar-width: thin; }
+.tab-btn { white-space: nowrap; flex-shrink: 0; }
+/* Response (playbooks) tab fills the left pane like the other tabs. */
+.pane-graph app-execution-playbooks {
+  flex: 1; min-height: 0; overflow: auto;
 }
 .drawer-panel {
   position: fixed; top: 0; right: 0; bottom: 0;

@@ -67,8 +67,11 @@ html, body {
   background: #040d18 !important;
   font-family: var(--font-ui) !important;
 }
-/* Lighter, more readable tile layer — continents visible */
-.leaflet-tile { filter: brightness(0.7) saturate(0.5) contrast(1.1); }
+/* Lighter, more readable tile layer — continents visible.
+   The filter sits on the tile pane (one layer) instead of on every tile image:
+   a filter per tile made the browser re-filter dozens of images on each pan
+   and zoom, which was the main cause of the map stutter. */
+.leaflet-tile-pane { filter: brightness(0.7) saturate(0.5) contrast(1.1); }
 .leaflet-control-attribution { display: none !important; }
 .leaflet-control-zoom a {
   background: var(--bg-card) !important;
@@ -84,11 +87,34 @@ html, body {
 .row-new { animation: rowPulse 1.2s ease-out forwards; }
 
 /* ── Glow text ────────────────────────────────────────────────────────────── */
+/* The glow itself is a fixed text-shadow; only opacity is animated. Animating
+   text-shadow forced a repaint on every frame, forever. Opacity is handled by
+   the GPU and costs almost nothing. */
 @keyframes textGlow {
-  0%, 100% { text-shadow: 0 0 6px var(--accent-cyan); }
-  50%       { text-shadow: 0 0 18px var(--accent-cyan), 0 0 30px rgba(0,212,255,.4); }
+  0%, 100% { opacity: 0.78; }
+  50%      { opacity: 1; }
 }
-.glow { animation: textGlow 3s ease-in-out infinite; }
+.glow {
+  text-shadow: 0 0 12px var(--accent-cyan), 0 0 26px rgba(0,212,255,.35);
+  animation: textGlow 3s ease-in-out infinite;
+  will-change: opacity;
+}
+
+/* Connection dot pulse (the dashboard referenced this animation but it was
+   never defined, so the dot never pulsed). */
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.35; }
+}
+
+/* Respect the system "reduce motion" setting. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
 
 /* ── Scan-line animation for headers ──────────────────────────────────────── */
 @keyframes scanLine {

@@ -22,6 +22,9 @@
   <!-- ── Main content ────────────────────────────────────────────────── -->
   <main class="main-content">
 
+    <!-- Summary numbers: totals, critical/high, blocked, top attack, rate -->
+    <app-stats-strip />
+
     <!-- Live attack map — pass selected IP so arcs for other IPs dim -->
     <app-live-map [selectedIp]="selectedIp" />
 

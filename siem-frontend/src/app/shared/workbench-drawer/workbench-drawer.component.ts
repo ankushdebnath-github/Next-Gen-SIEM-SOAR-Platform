@@ -1,6 +1,7 @@
 import {
   Component, Input, Output, EventEmitter, OnChanges,
   SimpleChanges, ChangeDetectionStrategy, ChangeDetectorRef,
+  HostListener,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Observable }   from 'rxjs';
@@ -9,10 +10,11 @@ import { OsintService }               from '../../services/osint.service';
 import { OsintGraphComponent }        from '../osint-graph/osint-graph.component';
 import { NodeDetailCardComponent }    from '../node-detail-card/node-detail-card.component';
 import { AttackMapComponent }         from '../attack-map/attack-map.component';
+import { ExecutionPlaybooksComponent } from '../execution-playbooks/execution-playbooks.component';
 import { OsintResponse, GraphNode }   from '../../models/osint.model';
 import { ThreatEvent }                from '../../models/threat-event.model';
 
-export type DrawerTab = 'graph' | 'vt' | 'shodan' | 'attack';
+export type DrawerTab = 'graph' | 'vt' | 'shodan' | 'attack' | 'playbooks';
 
 @Component({
   selector:        'app-workbench-drawer',
@@ -22,6 +24,7 @@ export type DrawerTab = 'graph' | 'vt' | 'shodan' | 'attack';
     OsintGraphComponent,
     NodeDetailCardComponent,
     AttackMapComponent,
+    ExecutionPlaybooksComponent,
   ],
   templateUrl:     './workbench-drawer.component.html',
   styleUrls:       ['./workbench-drawer.component.css'],
@@ -40,6 +43,9 @@ export class WorkbenchDrawerComponent implements OnChanges {
   selectedNode:  GraphNode | null = null;
   activeTab:     DrawerTab        = 'attack';
 
+  /** True once the Block-IP playbook has run for this IP (graph turns green). */
+  mitigated = false;
+
   constructor(
     private osintService: OsintService,
     private cdr: ChangeDetectorRef,
@@ -53,8 +59,23 @@ export class WorkbenchDrawerComponent implements OnChanges {
     if (changes['ip'] && this.ip) {
       this.selectedNode = null;
       this.activeTab    = 'attack';
-      this.osintService.fetchForIp(this.ip).subscribe();
+      this.mitigated    = false;
+      // The error is already shown through error$; the empty handler only
+      // stops it from also being thrown as an unhandled error in the console.
+      this.osintService.fetchForIp(this.ip).subscribe({ error: () => {} });
     }
+  }
+
+  /** Called when the Block-IP playbook finishes in the Response tab. */
+  onPlaybookExecuted(): void {
+    this.mitigated = true;
+    this.cdr.markForCheck();
+  }
+
+  /** Esc closes the workbench. */
+  @HostListener('document:keydown.escape')
+  onEscape(): void {
+    this.closeDrawer();
   }
 
   onNodeSelected(node: GraphNode): void {
@@ -63,7 +84,7 @@ export class WorkbenchDrawerComponent implements OnChanges {
   }
 
   retry(): void {
-    if (this.ip) this.osintService.fetchForIp(this.ip).subscribe();
+    if (this.ip) this.osintService.fetchForIp(this.ip).subscribe({ error: () => {} });
   }
 
   closeDrawer(): void {

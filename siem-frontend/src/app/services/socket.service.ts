@@ -1,5 +1,5 @@
 import { Injectable, OnDestroy } from '@angular/core';
-import { Observable, Subject }   from 'rxjs';
+import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import { io, Socket }            from 'socket.io-client';
 import {
   ThreatEvent, ThreatHistoryPayload, OsintResult, ThreatMitigatedEvent,
@@ -28,7 +28,9 @@ export class SocketService implements OnDestroy {
   private socket!: Socket;
 
   // ── Shared hot Subjects — one listener per event type ─────────────────
-  readonly connected$       = new Subject<boolean>();
+  // BehaviorSubject: a component that subscribes after the socket has already
+  // connected still gets the current state (a plain Subject left it "OFFLINE").
+  readonly connected$       = new BehaviorSubject<boolean>(false);
   readonly liveThreat$      = new Subject<ThreatEvent>();
   readonly history$         = new Subject<ThreatHistoryPayload>();
   readonly osintResult$     = new Subject<OsintResult>();

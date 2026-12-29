@@ -54,15 +54,26 @@ export class OsintGraphComponent implements AfterViewInit, OnChanges, OnDestroy 
   private resizeObserver!: ResizeObserver;
   private renderScheduled = false;
 
+  /** Size the graph was last drawn at — used to ignore no-op resize events. */
+  private lastWidth  = 0;
+  private lastHeight = 0;
+
   constructor(private zone: NgZone) {}
 
   ngAfterViewInit(): void {
     // Watch the SVG container for size changes — re-render when it settles
     this.zone.runOutsideAngular(() => {
       this.resizeObserver = new ResizeObserver(() => {
-        if (this.graph?.nodes?.length) {
-          this.scheduleRender();
-        }
+        if (!this.graph?.nodes?.length) return;
+        // A ResizeObserver always fires once when it starts observing, and
+        // again for sub-pixel changes. Each call rebuilt the whole graph and
+        // restarted the physics, so the graph visibly "jumped" right after
+        // opening. Only redraw when the size really changed.
+        const box = this.svgRef.nativeElement.parentElement;
+        const w = box?.clientWidth  ?? 0;
+        const h = box?.clientHeight ?? 0;
+        if (Math.abs(w - this.lastWidth) < 2 && Math.abs(h - this.lastHeight) < 2) return;
+        this.scheduleRender();
       });
       this.resizeObserver.observe(this.svgRef.nativeElement.parentElement!);
     });
@@ -127,6 +138,9 @@ export class OsintGraphComponent implements AfterViewInit, OnChanges, OnDestroy 
     const height = container.clientHeight || 500;
 
     if (width < 50 || height < 50) return; // container not visible yet
+
+    this.lastWidth  = width;
+    this.lastHeight = height;
 
     if (this.sim) this.sim.stop();
     const el = this.svgRef.nativeElement;
@@ -271,15 +285,23 @@ export class OsintGraphComponent implements AfterViewInit, OnChanges, OnDestroy 
 
     // ── Tooltip ──────────────────────────────────────────────────────
     const tooltip = d3.select('body').select<HTMLDivElement>('.d3-tooltip');
+    // Values come from VirusTotal / Shodan (service banners, hostnames…), so
+    // they are escaped before being placed in the tooltip HTML.
+    const ESC_MAP: Record<string, string> = {
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    };
+    // \x22 and \x27 are the double and single quote characters.
+    const esc = (v: unknown): string =>
+      String(v).replace(/[&<>\x22\x27]/g, (c) => ESC_MAP[c]);
     node
       .on('mouseenter', (_e, d) => {
         const details = Object.entries(d.data || {})
           .filter(([, v]) => v !== null && v !== undefined && v !== '')
           .slice(0, 5)
-          .map(([k, v]) => `<div style="color:#7ba7cc;font-size:10px">${k}: <span style="color:#e2f0ff">${v}</span></div>`)
+          .map(([k, v]) => `<div style="color:#7ba7cc;font-size:10px">${esc(k)}: <span style="color:#e2f0ff">${esc(v)}</span></div>`)
           .join('');
         tooltip.style('display', 'block')
-          .html(`<div style="font-weight:700;color:var(--accent-cyan);margin-bottom:4px">${d.type.toUpperCase()}</div><div style="color:#e2f0ff;margin-bottom:4px">${d.label}</div>${details}`);
+          .html(`<div style="font-weight:700;color:var(--accent-cyan);margin-bottom:4px">${esc(d.type.toUpperCase())}</div><div style="color:#e2f0ff;margin-bottom:4px">${esc(d.label)}</div>${details}`);
       })
       .on('mousemove', (event) => tooltip
         .style('left', (event.pageX + 16) + 'px')

@@ -17,6 +17,7 @@ import {
 interface ActiveArc {
   arc:      L.Polyline;
   glow:     L.Polyline;
+  dot:      L.CircleMarker;   // source dot — kept here so eviction removes it too
   timer:    ReturnType<typeof setTimeout>;
   sourceIp: string;           // ← NEW: IP that generated this arc
 }
@@ -33,8 +34,21 @@ const ARC_TTL_MS = 5000;
 /** Max concurrent arcs before the oldest is force-evicted. */
 const MAX_ARCS = 120;
 
-/** Number of intermediate points that shape the curved arc. */
-const ARC_SEGMENTS = 80;
+/** Number of intermediate points that shape the curved arc.
+ *  48 is visually identical to 80 at zoom 2–6 and is 40% less to draw. */
+const ARC_SEGMENTS = 48;
+
+/** How long the fade-out lasts (ms). Time-based, so it looks the same on a
+ *  60 Hz and a 144 Hz screen. */
+const ARC_FADE_MS = 600;
+
+/** On connect the server sends the last 50 events. Only the newest few are
+ *  drawn as arcs (they fade after 5 s anyway); drawing all 50 at once caused
+ *  a visible hitch on page load and on every reconnect. */
+const HISTORY_ARCS = 15;
+
+/** Remember this many event ids so a reconnect does not redraw old events. */
+const SEEN_IDS_MAX = 500;
 
 /** Sparkline: keep up to 60 buckets × 5 s = 5 minutes of history. */
 const SPARK_BUCKET_MS  = 5_000;
@@ -122,7 +136,20 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
   private fadingArcs = new Map<string, {
     glow: L.Polyline; arc: L.Polyline; dot: L.CircleMarker;
     arcId: string; opacity: number;
+    /** performance.now() when the fade began. */
+    start: number;
+    /** Opacity ceiling for this arc (lower when it is dimmed by the IP filter). */
+    dim: number;
   }>();
+
+  /** One shared canvas renderer for every arc (see initMap). */
+  private arcRenderer!: L.Canvas;
+
+  /** Ids already drawn — stops a socket reconnect from redrawing history. */
+  private seenIds = new Set<string>();
+
+  /** True when an event for the selected IP arrived since the last frame. */
+  private sparkDirty = false;
   /** Single shared rAF handle for the fade loop — null when nothing is fading. */
   private fadeRafHandle: number | null = null;
 
@@ -134,12 +161,12 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
 
   ngOnInit(): void {
     // Track events/sec counter outside Angular zone to avoid CD overhead
+    // These counters are not bound in the template, so there is no reason to
+    // re-enter the Angular zone (that triggered an app-wide check every second).
     this.ngZone.runOutsideAngular(() => {
       this.statsTimer = setInterval(() => {
-        this.ngZone.run(() => {
-          this.eventsPerSec = this.eventCount;
-          this.eventCount   = 0;
-        });
+        this.eventsPerSec = this.eventCount;
+        this.eventCount   = 0;
       }, 1000);
     });
   }
@@ -166,13 +193,23 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
    */
   private applyIpFilter(): void {
     const ip = this.selectedIp;
-    this.activeArcs.forEach((entry) => {
+    this.activeArcs.forEach((entry, id) => {
       const isMatch = !ip || entry.sourceIp === ip;
+      const fading  = this.fadingArcs.get(id);
+      if (fading) {
+        // Already fading: just change its ceiling, the fade loop applies it.
+        fading.dim = isMatch ? 1.0 : 0.08;
+        return;
+      }
       entry.arc.setStyle({
         opacity:     isMatch ? 1.0 : 0.08,
       });
       entry.glow.setStyle({
         opacity:     isMatch ? 0.6 : 0.03,
+      });
+      entry.dot.setStyle({
+        opacity:     isMatch ? 1.0 : 0.08,
+        fillOpacity: isMatch ? 0.9 : 0.08,
       });
     });
   }
@@ -246,6 +283,13 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
   // ── Map initialisation ─────────────────────────────────────────────────
 
   private initMap(): void {
+    // One <canvas> for all arcs instead of one SVG <path> per line. With SVG,
+    // every arc was 3 DOM nodes with wide translucent strokes that the browser
+    // had to re-composite on each fade step, pan and zoom. Canvas draws them
+    // all in a single pass. padding 0.5 keeps arcs drawn a little beyond the
+    // visible area so panning does not reveal blank edges.
+    this.arcRenderer = L.canvas({ padding: 0.5 });
+
     this.map = L.map(this.mapContainer.nativeElement, {
       center:          [20, 10],
       zoom:            2,
@@ -254,6 +298,8 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
       zoomControl:     true,
       attributionControl: false,
       worldCopyJump:   true,
+      preferCanvas:    true,
+      renderer:        this.arcRenderer,
     });
 
     // Dark tile layer — uses dark_all which shows continent outlines clearly.
@@ -262,7 +308,11 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
     // artifacts; using Canvas renderer + renderer option fixes it.
     L.tileLayer(
       'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-      { subdomains: 'abcd', maxZoom: 19, noWrap: false }
+      {
+        subdomains: 'abcd', maxZoom: 19, noWrap: false,
+        // Fewer tile reloads while dragging, and keep a ring of tiles ready.
+        updateWhenIdle: true, keepBuffer: 4,
+      }
     ).addTo(this.map);
 
     // Dedicated layer group for arcs so we can clear them independently
@@ -272,20 +322,62 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
   // ── Socket event binding ───────────────────────────────────────────────
 
   private bindSocketEvents(): void {
-    // Hydrate map with last 50 events on connect
+    // Hydrate map on connect. Every event is counted for the sparkline, but
+    // only the newest HISTORY_ARCS are drawn, and never twice (reconnects).
+    //
+    // The socket itself lives inside the Angular zone, so these handlers are
+    // called inside it even though bindSocketEvents() was started outside.
+    // Every timer and animation frame created by drawArc() would then make
+    // Angular re-check the whole app (once per arc, then once per fade
+    // frame). runOutsideAngular here is what really keeps the map work out.
     this.subscription.add(
       this.socketService.onHistory().subscribe(({ data }) => {
-        data.forEach((evt) => this.drawArc(evt));
+        this.ngZone.runOutsideAngular(() => {
+          let drawn = 0;
+          data.forEach((evt) => {
+            if (this.alreadySeen(evt)) return;
+            if (drawn < HISTORY_ARCS) {
+              this.drawArc(evt);
+              drawn++;
+            } else {
+              this.recordSparkBucket(evt.source_ip);
+            }
+          });
+        });
       })
     );
 
     // Draw each live threat arc
     this.subscription.add(
       this.socketService.onLiveThreat().subscribe((evt) => {
-        this.drawArc(evt);
-        this.eventCount++;
+        this.ngZone.runOutsideAngular(() => {
+          this.eventCount++;
+          if (this.alreadySeen(evt)) return;
+          // In a background tab the browser throttles timers and animation
+          // frames, so arcs would pile up and all animate at once when the
+          // tab is shown again. Count the event, skip the drawing.
+          if (typeof document !== 'undefined' && document.hidden) {
+            this.recordSparkBucket(evt.source_ip);
+            return;
+          }
+          this.drawArc(evt);
+        });
       })
     );
+  }
+
+  /** Returns true if this event id was handled before; remembers it otherwise. */
+  private alreadySeen(evt: ThreatEvent): boolean {
+    const id = evt.id ? String(evt.id) : '';
+    if (!id) return false;
+    if (this.seenIds.has(id)) return true;
+    this.seenIds.add(id);
+    if (this.seenIds.size > SEEN_IDS_MAX) {
+      // Sets keep insertion order, so the first value is the oldest.
+      const oldest = this.seenIds.values().next().value;
+      if (oldest !== undefined) this.seenIds.delete(oldest);
+    }
+    return false;
   }
 
   // ── Arc drawing ────────────────────────────────────────────────────────
@@ -332,8 +424,9 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
       color:   glow,
       weight:  weight * 6,
       opacity: glowOpacity,
-      smoothFactor: 1,
+      smoothFactor: 1.5,
       interactive: false,
+      renderer: this.arcRenderer,
     }).addTo(this.arcLayer);
 
     // Core arc (narrow, fully opaque)
@@ -341,9 +434,10 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
       color,
       weight:  weight,
       opacity: arcOpacity,
-      smoothFactor: 1,
+      smoothFactor: 1.5,
       interactive: false,
       dashArray: event.severity === 'Critical' ? '6 3' : undefined,
+      renderer: this.arcRenderer,
     }).addTo(this.arcLayer);
 
     // Animated dot at the source origin
@@ -351,9 +445,11 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
       radius:      event.severity === 'Critical' ? 5 : 3,
       color,
       fillColor:   color,
+      opacity:     isHighlighted ? 1.0 : 0.08,
       fillOpacity: isHighlighted ? 0.9 : 0.08,
       weight:      1,
       interactive: false,
+      renderer: this.arcRenderer,
     }).addTo(this.arcLayer);
 
     // Evict oldest arc if we're over the limit
@@ -365,23 +461,34 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
     // Schedule fade + removal after TTL
     const timer = setTimeout(() => {
       this.fadeAndRemove(glowLine, arcLine, dot, arcId);
-    }, ARC_TTL_MS - 600);
+    }, ARC_TTL_MS - ARC_FADE_MS);
 
-    this.activeArcs.set(arcId, { arc: arcLine, glow: glowLine, timer, sourceIp: event.source_ip });
+    this.activeArcs.set(arcId, {
+      arc: arcLine, glow: glowLine, dot, timer, sourceIp: event.source_ip,
+    });
 
-    // Batch Angular CD updates — only enter the zone once per rAF frame
-    if (!this.cdPending) {
-      this.cdPending = true;
-      requestAnimationFrame(() => {
-        this.cdPending = false;
-        this.ngZone.run(() => {
-          this.totalArcs = this.activeArcs.size;
-          if (this.selectedIp === event.source_ip) {
-            this.updateSparklinePanel();
-          }
-        });
-      });
+    if (this.selectedIp && this.selectedIp === event.source_ip) {
+      this.sparkDirty = true;
     }
+    this.scheduleStatsUpdate();
+  }
+
+  /**
+   * Updates the arc counter at most once per animation frame. The Angular
+   * zone is entered only when the sparkline of the selected IP really needs
+   * a redraw — before, every frame of every fade ran a full app-wide check.
+   */
+  private scheduleStatsUpdate(): void {
+    if (this.cdPending) return;
+    this.cdPending = true;
+    requestAnimationFrame(() => {
+      this.cdPending = false;
+      this.totalArcs = this.activeArcs.size;
+      if (this.sparkDirty) {
+        this.sparkDirty = false;
+        this.ngZone.run(() => this.updateSparklinePanel());
+      }
+    });
   }
 
   /**
@@ -415,7 +522,12 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
   private fadeAndRemove(
     glow: L.Polyline, arc: L.Polyline, dot: L.CircleMarker, arcId: string
   ): void {
-    this.fadingArcs.set(arcId, { glow, arc, dot, arcId, opacity: 1.0 });
+    const entry = this.activeArcs.get(arcId);
+    if (!entry) return;   // already evicted
+    const dim = (!this.selectedIp || entry.sourceIp === this.selectedIp) ? 1.0 : 0.08;
+    this.fadingArcs.set(arcId, {
+      glow, arc, dot, arcId, opacity: 1.0, start: performance.now(), dim,
+    });
     if (this.fadeRafHandle === null) {
       this.fadeRafHandle = requestAnimationFrame(this._sharedFadeLoop);
     }
@@ -431,8 +543,14 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
       return;
     }
 
+    const now = performance.now();
+    let removedAny = false;
+
     this.fadingArcs.forEach((entry, id) => {
-      entry.opacity -= 0.12;
+      // Time-based: the fade always lasts ARC_FADE_MS, whatever the frame rate.
+      // (It used to drop a fixed 0.12 per frame — 130 ms at 60 Hz, 55 ms at
+      // 144 Hz — which looked like the arc snapping off instead of fading.)
+      entry.opacity = 1 - (now - entry.start) / ARC_FADE_MS;
       if (entry.opacity <= 0) {
         // Fully faded — remove from map
         [entry.glow, entry.arc, entry.dot].forEach((l) => {
@@ -440,21 +558,17 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
         });
         this.activeArcs.delete(id);
         this.fadingArcs.delete(id);
+        removedAny = true;
       } else {
-        entry.arc.setStyle({ opacity: entry.opacity });
-        entry.glow.setStyle({ opacity: entry.opacity * 0.6 });
-        entry.dot.setStyle({ fillOpacity: entry.opacity, opacity: entry.opacity });
+        const o = entry.opacity * entry.dim;
+        entry.arc.setStyle({ opacity: o });
+        entry.glow.setStyle({ opacity: o * 0.6 });
+        entry.dot.setStyle({ fillOpacity: o, opacity: o });
       }
     });
 
-    // If any arcs were removed, update the zone counter (batched)
-    if (!this.cdPending) {
-      this.cdPending = true;
-      requestAnimationFrame(() => {
-        this.cdPending = false;
-        this.ngZone.run(() => { this.totalArcs = this.activeArcs.size; });
-      });
-    }
+    // Arc counter: plain field update, no Angular zone needed.
+    if (removedAny) this.totalArcs = this.activeArcs.size;
 
     // Continue the loop only if there are still fading arcs
     if (this.fadingArcs.size > 0) {
@@ -471,7 +585,11 @@ export class LiveMapComponent implements OnInit, AfterViewInit, OnChanges, OnDes
     clearTimeout(entry.timer);
     this.arcLayer.removeLayer(entry.arc);
     this.arcLayer.removeLayer(entry.glow);
+    // The source dot was never removed here before, so every force-evicted
+    // arc left a dot on the map for good.
+    this.arcLayer.removeLayer(entry.dot);
     this.activeArcs.delete(arcId);
+    this.fadingArcs.delete(arcId);
   }
 
   // ── Great-circle interpolation ─────────────────────────────────────────

@@ -56,6 +56,8 @@ export class AttackMapComponent implements AfterViewInit, OnChanges, OnDestroy {
   private map!:      L.Map;
   private arcLayer!: L.LayerGroup;
   private viewReady = false;
+  private destroyed = false;
+  private lastBounds: L.LatLngBounds | null = null;
 
   constructor(private zone: NgZone) {}
 
@@ -87,14 +89,25 @@ export class AttackMapComponent implements AfterViewInit, OnChanges, OnDestroy {
       zoomControl:        true,
       attributionControl: false,
       worldCopyJump:      true,
+      preferCanvas:       true,   // arc lines on one canvas (same as live map)
     });
 
     L.tileLayer(
       'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-      { subdomains: 'abcd', maxZoom: 19, noWrap: false }
+      { subdomains: 'abcd', maxZoom: 19, noWrap: false, updateWhenIdle: true }
     ).addTo(this.map);
 
     this.arcLayer = L.layerGroup().addTo(this.map);
+
+    // The map is created while the drawer is still sliding in, so Leaflet can
+    // measure the wrong size and leave grey tiles. Re-measure once it settles.
+    setTimeout(() => {
+      if (this.destroyed || !this.map) return;
+      this.map.invalidateSize({ animate: false });
+      if (this.lastBounds) {
+        this.map.fitBounds(this.lastBounds, { padding: [48, 48], maxZoom: 5, animate: false });
+      }
+    }, 320);
   }
 
   // ── Render one arc for the current event ─────────────────────────────────
@@ -189,7 +202,9 @@ export class AttackMapComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     // ── Fit bounds to both endpoints ───────────────────────────────────────
     const bounds = L.latLngBounds([srcLatLng, tgtLatLng]);
+    this.lastBounds = bounds;
     setTimeout(() => {
+      if (this.destroyed || !this.map) return;
       this.map.fitBounds(bounds, { padding: [48, 48], maxZoom: 5, animate: true });
     }, 80);
   }
@@ -279,6 +294,7 @@ export class AttackMapComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
     if (this.map) this.map.remove();
   }
 }

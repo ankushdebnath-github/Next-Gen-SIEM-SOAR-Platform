@@ -9,6 +9,7 @@ import { SocketService }            from '../../services/socket.service';
 import { LiveMapComponent }         from '../../shared/live-map/live-map.component';
 import { TriageQueueComponent }     from '../../shared/triage-queue/triage-queue.component';
 import { WorkbenchDrawerComponent } from '../../shared/workbench-drawer/workbench-drawer.component';
+import { StatsStripComponent }      from '../../shared/stats-strip/stats-strip.component';
 import { ThreatEvent }              from '../../models/threat-event.model';
 
 @Component({
@@ -19,6 +20,7 @@ import { ThreatEvent }              from '../../models/threat-event.model';
     LiveMapComponent,
     TriageQueueComponent,
     WorkbenchDrawerComponent,
+    StatsStripComponent,
   ],
   templateUrl:     './dashboard.component.html',
   styleUrls:       ['./dashboard.component.css'],
@@ -72,8 +74,10 @@ export class DashboardComponent implements OnInit, OnDestroy {
   }
 
   private updateClock(): void {
+    // The label says UTC, so show UTC (it used to print local time + "UTC").
     this.clock = new Date().toLocaleTimeString('en-GB', {
       hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit',
+      timeZone: 'UTC',
     }) + ' UTC';
   }
 

@@ -1,5 +1,6 @@
 import {
   Component, OnInit, OnDestroy, ChangeDetectionStrategy, ChangeDetectorRef,
+  NgZone,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Subscription } from 'rxjs';
@@ -47,17 +48,23 @@ export class StatsStripComponent implements OnInit, OnDestroy {
   constructor(
     private socketService: SocketService,
     private cdr: ChangeDetectorRef,
+    private zone: NgZone,
   ) {}
 
   ngOnInit(): void {
     // Periodic flush: only update the DOM when data has actually changed.
-    this.recalcTimer = setInterval(() => {
-      if (this.dirty) {
-        this.dirty = false;
-        this.recalc();
-        this.cdr.markForCheck();
-      }
-    }, RECALC_INTERVAL_MS);
+    // The timer runs outside the Angular zone — inside it, every tick made
+    // Angular re-check the whole app twice a second even with nothing new.
+    // detectChanges() refreshes just this strip.
+    this.zone.runOutsideAngular(() => {
+      this.recalcTimer = setInterval(() => {
+        if (this.dirty) {
+          this.dirty = false;
+          this.recalc();
+          this.cdr.detectChanges();
+        }
+      }, RECALC_INTERVAL_MS);
+    });
 
     this.sub.add(
       this.socketService.onHistory().subscribe(({ data }) => {
@@ -83,7 +90,19 @@ export class StatsStripComponent implements OnInit, OnDestroy {
     );
   }
 
+  /** Ids already counted — a socket reconnect re-sends the last 50 events. */
+  private countedIds = new Set<string>();
+
   private ingest(e: ThreatEvent): void {
+    const id = e.id ? String(e.id) : '';
+    if (id) {
+      if (this.countedIds.has(id)) return;
+      this.countedIds.add(id);
+      if (this.countedIds.size > 1000) {
+        const oldest = this.countedIds.values().next().value;
+        if (oldest !== undefined) this.countedIds.delete(oldest);
+      }
+    }
     this.stats.total++;
     if (e.severity === 'Critical') this.stats.critical++;
     if (e.severity === 'High')     this.stats.high++;
