@@ -11,7 +11,7 @@ This file contains no keys. It explains where they go.
 
 ## Setup
 
-1. Copy `.env.example` to a new file named `.env` in this folder.
+1. Copy `env.example` to a new file named `.env` in this folder.
 2. Mock mode: nothing else to do. Run `npm start`.
 3. Real mode: open `.env` and set
 
@@ -37,7 +37,7 @@ so real mode can hit the limit quickly on a busy dashboard.
   upload it.
 - GitHub's drag-and-drop upload ignores `.gitignore`. Check that `.env` is
   not in the folder you drag.
-- `.env.example` must only ever hold placeholders.
+- `env.example` must only ever hold placeholders.
 - Never put a key in a README, a screenshot or source code.
 
 ## If a key was exposed

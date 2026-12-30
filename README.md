@@ -150,7 +150,7 @@ Next-Gen-SIEM-SOAR-Platform/
 │   │       ├── 📄 threatGenerator.js          ← Simulated threat factory
 │   │       ├── 📄 threatWorker.js             ← Background interval worker
 │   │       └── 📄 osint-enrichment.service.js ← VirusTotal + Shodan
-│   ├── 📄 .env.example                        ← Settings template (no real keys)
+│   ├── 📄 env.example                         ← Settings template (no real keys)
 │   ├── 📄 API-KEYS.md                         ← How to add your own API keys
 │   ├── 📄 README.md
 │   └── 📄 package.json
@@ -226,7 +226,7 @@ cd Next-Gen-SIEM-SOAR-Platform
 Step 2: Backend
 ─────────────────────────────────────────────
 cd siem-backend
-cp .env.example .env       ← Windows: copy .env.example .env
+cp env.example .env       ← Windows: copy env.example .env
 npm install
 npm run dev                ← runs on http://localhost:5000
 
@@ -283,7 +283,7 @@ the backend, and arcs start appearing on the map within a few seconds.
 
 ## 🔑 Environment Variables
 
-All settings live in `siem-backend/.env` (copy it from `.env.example`).
+All settings live in `siem-backend/.env` (copy it from `env.example`).
 
 | Variable                | Required          | Description                                             |
 |-------------------------|-------------------|---------------------------------------------------------|
@@ -299,7 +299,7 @@ All settings live in `siem-backend/.env` (copy it from `.env.example`).
 See [siem-backend/API-KEYS.md](./siem-backend/API-KEYS.md) for how to get the
 two keys and how to keep them private.
 
-> ⚠️ **Never commit `.env` or a real API key.** `.env.example` must only hold
+> ⚠️ **Never commit `.env` or a real API key.** `env.example` must only hold
 > placeholders.
 
 ---

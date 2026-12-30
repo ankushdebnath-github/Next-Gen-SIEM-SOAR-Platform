@@ -15,7 +15,7 @@
 siem-backend/
 │
 ├── 📄 package.json
-├── 📄 .env.example                        ← settings template (placeholders only)
+├── 📄 env.example                         ← settings template (placeholders only)
 ├── 📄 .gitignore                          ← keeps .env and node_modules out of git
 ├── 📄 API-KEYS.md                         ← how to add VirusTotal / Shodan keys
 │
@@ -433,7 +433,7 @@ Incoming Request
 
 Notes:
 
-- `.env.example` sets `THREAT_INTERVAL_MS=800`. Remove that line, or raise the
+- `env.example` sets `THREAT_INTERVAL_MS=800`. Remove that line, or raise the
   number, for a calmer feed.
 - At the default rate the worker stores roughly 70,000 events a day. Set
   `THREAT_RETENTION_DAYS` (for example `7`) so MongoDB removes old events by
@@ -448,7 +448,7 @@ Notes:
 
 ```bash
 cd siem-backend
-cp .env.example .env      # Windows: copy .env.example .env
+cp env.example .env      # Windows: copy env.example .env
 npm install
 npm run dev               # starts on http://localhost:5000
 ```
